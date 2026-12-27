@@ -275,13 +275,16 @@ def _render_analysis_readme(display_timezone: str) -> str:
         "## Files\n\n"
         "- `daily.csv`: One row per calendar day (UTF-8). Blank cells mean missing/unavailable (never filled with `0`).\n"
         "- `sleep.csv`: One row per sleep session (`session_id` separates primary sleep and naps).\n"
-        "- `latest.json`: Latest available date, `is_partial` indicator, and allowlisted recent summary.\n"
+        "- `latest.json`: Latest available date, `is_partial` indicator, and allowlisted recent summary using native JSON types (numbers, booleans, `null`).\n"
         "- `manifest.json`: Schema version, generation timestamp, coverage stats, and SHA-256 checksums.\n\n"
         "## Timezone & Metric Conventions\n\n"
         f"- Calendar day boundaries (`date`) follow Garmin `calendarDate`; `is_partial` is evaluated against `{display_timezone}`.\n"
         "- All `*_utc` timestamps are converted strictly from Garmin GMT epoch milliseconds (`UTC`, `Z` suffix).\n"
         "- `resting_hr` is full-day resting heart rate (never substituted with `sleep_avg_hr`).\n"
-        "- `spo2_hourly_coverage` is `non_null_hourly_slots / total_hourly_slots` (typically denominator = 24) from `spO2HourlyAverages`; blank when hourly data is unavailable.\n"
+        "- `hr_intraday_points` counts non-null samples from Garmin Connect Personal API `dailyHeartRate`, whose native sampling step is `120s` (2-minute buckets, ~720 slots per full day; distinct from 15s third-party partner API exports).\n"
+        "- `respiration_avg` in `daily.csv` is full-day average respiration in `brpm` from `daily_summaries` only (never mixed with sleep-only respiration, which lives in `sleep.csv`).\n"
+        "- `spo2_hourly_coverage` is `non_null_hourly_slots / total_hourly_slots` from `spO2HourlyAverages` (denominator is typically `24` on completed days and elapsed hours on partial days); blank when hourly data is unavailable.\n"
+        "- `spo2_sleep_avg_pct` is sleep SpO2 average (`%`), preferring `spo2.avgSleepSpO2` and falling back to `sleep.averageSpO2Value`.\n"
         "- `sleep_duration_s`, `awake_s`, `deep_sleep_s`, `light_sleep_s`, `rem_sleep_s` are in seconds.\n"
         "- `hrv_avg_ms` and `hrv_high_5min_ms` are overnight HRV metrics in milliseconds.\n"
     )
@@ -307,6 +310,7 @@ def export_analysis(
         by_day.setdefault(rec.day, {}).setdefault(rec.endpoint, []).append(rec)
         endpoint_days.setdefault(rec.endpoint, set()).add(rec.day)
 
+    daily_typed_rows: list[dict[str, Any]] = []
     daily_rows: list[dict[str, str]] = []
     sleep_rows: list[dict[str, str]] = []
 
@@ -340,9 +344,8 @@ def export_analysis(
         if spo2_sleep_avg is None and isinstance(primary_sleep, dict):
             spo2_sleep_avg = primary_sleep.get("averageSpO2Value")
 
+        # Strictly keep full-day respiration in daily.csv (sleep-only respiration stays in sleep.csv).
         resp_avg = _get_nested(ds, "respiration", "avgValue")
-        if resp_avg is None and isinstance(primary_sleep, dict):
-            resp_avg = primary_sleep.get("averageRespirationValue")
 
         stress_avg = _get_nested(stress, "values", "overallStressLevel")
         if stress_avg is None:
@@ -352,56 +355,45 @@ def export_analysis(
         steps_val = _extract_steps(ds, steps_rec)
         active_cal = _get_nested(ds, "calories", "burnedActive")
 
-        daily_rows.append(
-            {
-                "date": day,
-                "sleep_start_utc": epoch_ms_to_utc_iso(
-                    primary_sleep.get("sleepStartTimestampGMT") if primary_sleep else None
-                ),
-                "sleep_end_utc": epoch_ms_to_utc_iso(
-                    primary_sleep.get("sleepEndTimestampGMT") if primary_sleep else None
-                ),
-                "sleep_duration_s": _fmt(
-                    primary_sleep.get("sleepTimeSeconds") if primary_sleep else None
-                ),
-                "awake_s": _fmt(
-                    primary_sleep.get("awakeSleepSeconds") if primary_sleep else None
-                ),
-                "deep_sleep_s": _fmt(
-                    primary_sleep.get("deepSleepSeconds") if primary_sleep else None
-                ),
-                "light_sleep_s": _fmt(
-                    primary_sleep.get("lightSleepSeconds") if primary_sleep else None
-                ),
-                "rem_sleep_s": _fmt(
-                    primary_sleep.get("remSleepSeconds") if primary_sleep else None
-                ),
-                "sleep_score": _fmt(
-                    _get_nested(primary_sleep, "sleepScores", "overall", "value")
-                ),
-                "sleep_avg_hr": _fmt(
-                    primary_sleep.get("avgHeartRate") if primary_sleep else None
-                ),
-                "resting_hr": _fmt(resting_hr),
-                "hrv_avg_ms": _fmt(_get_nested(hrv_summary, "lastNightAvg")),
-                "hrv_high_5min_ms": _fmt(_get_nested(hrv_summary, "lastNight5MinHigh")),
-                "hrv_status": _fmt(_get_nested(hrv_summary, "status")),
-                "spo2_avg_pct": _fmt(spo2_avg),
-                "spo2_sleep_avg_pct": _fmt(spo2_sleep_avg),
-                "spo2_hourly_coverage": _fmt(_spo2_hourly_coverage(spo2)),
-                "respiration_avg": _fmt(resp_avg),
-                "stress_avg": _fmt(stress_avg),
-                "body_battery_max": _fmt(bb_max),
-                "body_battery_min": _fmt(bb_min),
-                "body_battery_charged": _fmt(bb_charged),
-                "body_battery_drained": _fmt(bb_drained),
-                "steps": _fmt(steps_val),
-                "active_calories": _fmt(active_cal),
-                "hr_intraday_points": _fmt(_count_hr_points(hr)),
-                "hrv_intraday_points": _fmt(_count_hrv_points(hrv)),
-                "is_partial": _fmt(day >= today_str),
-            }
+        sleep_start_utc = epoch_ms_to_utc_iso(
+            primary_sleep.get("sleepStartTimestampGMT") if primary_sleep else None
         )
+        sleep_end_utc = epoch_ms_to_utc_iso(
+            primary_sleep.get("sleepEndTimestampGMT") if primary_sleep else None
+        )
+
+        typed_row: dict[str, Any] = {
+            "date": day,
+            "sleep_start_utc": sleep_start_utc or None,
+            "sleep_end_utc": sleep_end_utc or None,
+            "sleep_duration_s": primary_sleep.get("sleepTimeSeconds") if primary_sleep else None,
+            "awake_s": primary_sleep.get("awakeSleepSeconds") if primary_sleep else None,
+            "deep_sleep_s": primary_sleep.get("deepSleepSeconds") if primary_sleep else None,
+            "light_sleep_s": primary_sleep.get("lightSleepSeconds") if primary_sleep else None,
+            "rem_sleep_s": primary_sleep.get("remSleepSeconds") if primary_sleep else None,
+            "sleep_score": _get_nested(primary_sleep, "sleepScores", "overall", "value"),
+            "sleep_avg_hr": primary_sleep.get("avgHeartRate") if primary_sleep else None,
+            "resting_hr": resting_hr,
+            "hrv_avg_ms": _get_nested(hrv_summary, "lastNightAvg"),
+            "hrv_high_5min_ms": _get_nested(hrv_summary, "lastNight5MinHigh"),
+            "hrv_status": _get_nested(hrv_summary, "status"),
+            "spo2_avg_pct": spo2_avg,
+            "spo2_sleep_avg_pct": spo2_sleep_avg,
+            "spo2_hourly_coverage": _spo2_hourly_coverage(spo2),
+            "respiration_avg": resp_avg,
+            "stress_avg": stress_avg,
+            "body_battery_max": bb_max,
+            "body_battery_min": bb_min,
+            "body_battery_charged": bb_charged,
+            "body_battery_drained": bb_drained,
+            "steps": steps_val,
+            "active_calories": active_cal,
+            "hr_intraday_points": _count_hr_points(hr),
+            "hrv_intraday_points": _count_hrv_points(hrv),
+            "is_partial": day >= today_str,
+        }
+        daily_typed_rows.append(typed_row)
+        daily_rows.append({k: _fmt(v) for k, v in typed_row.items()})
 
     analysis_dir.mkdir(parents=True, exist_ok=True)
     readme_path = analysis_dir / "README.md"
@@ -414,14 +406,14 @@ def export_analysis(
     _atomic_write_csv(daily_path, DAILY_COLUMNS, daily_rows)
     _atomic_write_csv(sleep_path, SLEEP_COLUMNS, sleep_rows)
 
-    latest_row = daily_rows[-1] if daily_rows else None
+    latest_typed = daily_typed_rows[-1] if daily_typed_rows else None
     latest_doc: dict[str, Any] = {
         "schema_version": EXPORT_SCHEMA_VERSION,
         "synced_at_utc": generated_at,
         "display_timezone": display_timezone,
-        "latest_date": latest_row["date"] if latest_row else None,
-        "is_partial": (latest_row["is_partial"] == "true") if latest_row else None,
-        "summary": latest_row,
+        "latest_date": latest_typed["date"] if latest_typed else None,
+        "is_partial": bool(latest_typed["is_partial"]) if latest_typed else None,
+        "summary": latest_typed,
     }
     if verification_tag:
         latest_doc["verification_tag"] = verification_tag

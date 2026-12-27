@@ -190,6 +190,13 @@ def test_exporter_enforces_allowlist_timezone_and_missing_values(tmp_path: Path)
     assert manifest["verification_tag"] == "smoke-test-01"
     assert set(manifest["files"].keys()) == {"README.md", "daily.csv", "sleep.csv", "latest.json"}
 
+    # Native JSON types in latest.json (no CSV stringification).
+    latest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
+    assert latest["summary"]["steps"] == 4200
+    assert latest["summary"]["is_partial"] is True
+    assert latest["summary"]["resting_hr"] is None
+    assert "120s" in (out_dir / "README.md").read_text(encoding="utf-8")
+
     # Privacy boundary check (F5): zero sentinel leaks anywhere in analysis output.
     for exported_file in out_dir.iterdir():
         content = exported_file.read_text(encoding="utf-8")
