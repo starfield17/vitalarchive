@@ -10,7 +10,7 @@ from typing import Any
 @dataclass(frozen=True)
 class EndpointSpec:
     name: str
-    kind: str  # "range" or "daily"
+    kind: str  # "range", "daily", "activities", or "snapshot"
     max_days: int = 28
 
 
@@ -21,9 +21,18 @@ ENDPOINT_SPECS: dict[str, EndpointSpec] = {
     "stress": EndpointSpec("stress", kind="range", max_days=28),
     "body_battery": EndpointSpec("body_battery", kind="range", max_days=28),
     "steps": EndpointSpec("steps", kind="range", max_days=28),
+    "vo2_max": EndpointSpec("vo2_max", kind="range", max_days=28),
+    "wellness_activities": EndpointSpec("wellness_activities", kind="range", max_days=28),
+    "weight_measurements": EndpointSpec("weight_measurements", kind="range", max_days=28),
+    "weight_goals": EndpointSpec("weight_goals", kind="range", max_days=28),
+    "hydration": EndpointSpec("hydration", kind="range", max_days=28),
+    "activities": EndpointSpec("activities", kind="activities", max_days=0),
     "heart_rate": EndpointSpec("heart_rate", kind="daily", max_days=1),
     "hrv": EndpointSpec("hrv", kind="daily", max_days=1),
     "spo2": EndpointSpec("spo2", kind="daily", max_days=1),
+    "food_logs": EndpointSpec("food_logs", kind="daily", max_days=1),
+    "fitness_age": EndpointSpec("fitness_age", kind="snapshot", max_days=1),
+    "heart_rate_zones": EndpointSpec("heart_rate_zones", kind="snapshot", max_days=1),
 }
 
 
@@ -126,6 +135,64 @@ def is_empty_payload(endpoint: str, payload: Any) -> bool:
             payload.get(k) is None for k in ("totalSteps", "steps", "totalDistance", "stepGoal")
         )
 
+    if endpoint == "vo2_max":
+        generic = payload.get("generic")
+        cycling = payload.get("cycling")
+        has_g = isinstance(generic, dict) and any(
+            generic.get(k) is not None for k in ("vo2MaxPreciseValue", "vo2MaxValue")
+        )
+        has_c = isinstance(cycling, dict) and any(
+            cycling.get(k) is not None for k in ("vo2MaxPreciseValue", "vo2MaxValue")
+        )
+        return not (has_g or has_c)
+
+    if endpoint == "activities":
+        return payload.get("activityId") is None
+
+    if endpoint == "wellness_activities":
+        return not any(
+            payload.get(k) is not None
+            for k in ("activityUuid", "startTimestampGMT", "wellnessActivityType")
+        )
+
+    if endpoint == "weight_measurements":
+        latest = payload.get("latestWeight")
+        all_metrics = payload.get("allWeightMetrics")
+        has_latest = isinstance(latest, dict) and latest.get("weight") is not None
+        has_all = isinstance(all_metrics, list) and len(all_metrics) > 0
+        has_direct = payload.get("weight") is not None
+        return not (has_latest or has_all or has_direct)
+
+    if endpoint == "weight_goals":
+        return not any(
+            payload.get(k) is not None for k in ("goalValue", "targetWeight", "goalType", "startDate")
+        )
+
+    if endpoint == "hydration":
+        return all(
+            payload.get(k) is None
+            for k in ("valueInML", "goalInML", "sweatLossInML", "activityIntakeInML")
+        )
+
+    if endpoint == "food_logs":
+        details = payload.get("mealDetails")
+        logged = payload.get("loggedFoodsWithServingSizes")
+        has_details = isinstance(details, list) and len(details) > 0
+        has_logged = isinstance(logged, list) and len(logged) > 0
+        return not (has_details or has_logged)
+
+    if endpoint == "fitness_age":
+        return all(
+            payload.get(k) is None
+            for k in ("fitnessAge", "achievableFitnessAge", "previousFitnessAge")
+        )
+
+    if endpoint == "heart_rate_zones":
+        return all(
+            payload.get(k) is None
+            for k in ("maxHeartRateUsed", "zone1Floor", "zone2Floor", "lactateThresholdHeartRateUsed")
+        )
+
     return False
 
 
@@ -153,6 +220,18 @@ def normalize_response(
             items = [x for x in raw_response["hrvSummaries"] if isinstance(x, dict)]
         elif isinstance(raw_response, list):
             items = [x for x in raw_response if isinstance(x, dict)]
+    elif endpoint == "weight_measurements":
+        if isinstance(raw_response, dict) and isinstance(raw_response.get("dailyWeightSummaries"), list):
+            items = [x for x in raw_response["dailyWeightSummaries"] if isinstance(x, dict)]
+        elif isinstance(raw_response, list):
+            items = [x for x in raw_response if isinstance(x, dict)]
+    elif endpoint == "weight_goals":
+        if isinstance(raw_response, dict):
+            goals = raw_response.get("userGoals")
+            if isinstance(goals, list):
+                items = [x for x in goals if isinstance(x, dict)]
+        elif isinstance(raw_response, list):
+            items = [x for x in raw_response if isinstance(x, dict)]
     elif isinstance(raw_response, list):
         items = [x for x in raw_response if isinstance(x, dict)]
     elif isinstance(raw_response, dict):
@@ -175,7 +254,17 @@ def _extract_day(endpoint: str, item: dict[str, Any], requested_day: str | None)
         summary = item.get("hrvSummary")
         if isinstance(summary, dict) and summary.get("calendarDate"):
             return str(summary["calendarDate"])[:10]
-    for key in ("calendarDate", "date"):
+    if endpoint == "vo2_max":
+        for branch in ("generic", "cycling"):
+            sub = item.get(branch)
+            if isinstance(sub, dict) and sub.get("calendarDate"):
+                return str(sub["calendarDate"])[:10]
+    if endpoint == "activities":
+        for key in ("startTimeLocal", "startTimeGMT"):
+            val = item.get(key)
+            if isinstance(val, str) and len(val) >= 10:
+                return val[:10]
+    for key in ("calendarDate", "summaryDate", "mealDate", "date", "startDate"):
         val = item.get(key)
         if isinstance(val, str) and len(val) >= 10:
             return val[:10]
@@ -186,4 +275,15 @@ def _extract_record_key(endpoint: str, item: dict[str, Any], day: str) -> str:
     if endpoint == "sleep":
         sid = item.get("id")
         return f"{day}:{sid}" if sid is not None else f"{day}:primary"
+    if endpoint == "activities":
+        return str(item["activityId"])
+    if endpoint == "wellness_activities":
+        uid = item.get("activityUuid") or item.get("startTimestampGMT") or "default"
+        return f"{day}:{uid}"
+    if endpoint == "weight_goals":
+        gtype = item.get("goalType") or item.get("category") or "default"
+        return f"{day}:{gtype}"
+    if endpoint == "heart_rate_zones":
+        sport = item.get("sport") or "DEFAULT"
+        return f"{day}:{sport}"
     return day

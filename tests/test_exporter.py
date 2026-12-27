@@ -188,7 +188,13 @@ def test_exporter_enforces_allowlist_timezone_and_missing_values(tmp_path: Path)
 
     manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["verification_tag"] == "smoke-test-01"
-    assert set(manifest["files"].keys()) == {"README.md", "daily.csv", "sleep.csv", "latest.json"}
+    assert set(manifest["files"].keys()) == {
+        "README.md",
+        "daily.csv",
+        "sleep.csv",
+        "activities.csv",
+        "latest.json",
+    }
 
     # Native JSON types in latest.json (no CSV stringification).
     latest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
@@ -202,3 +208,139 @@ def test_exporter_enforces_allowlist_timezone_and_missing_values(tmp_path: Path)
         content = exported_file.read_text(encoding="utf-8")
         for sentinel in secret_sentinels:
             assert sentinel not in content, f"Leaked sentinel {sentinel} in {exported_file.name}"
+
+
+def test_activities_vo2_weight_hydration_zones_and_privacy_boundary(tmp_path: Path) -> None:
+    vault = MonthlyVault(tmp_path / "vault")
+    pii_sentinels = [
+        "SECRET_CITY_PARK",
+        "My Secret Home Run",
+        "John Doe Secret",
+        "https://example.invalid/avatar.jpg",
+        "31.2304",
+        "121.4737",
+        "OWNER_ID_424242",
+    ]
+    vault.upsert_records(
+        [
+            VaultRecord(
+                endpoint="activities",
+                record_key="9001",
+                day="2025-07-10",
+                fetched_at="2025-07-10T10:00:00Z",
+                payload={
+                    "activityId": 9001,
+                    "activityName": "My Secret Home Run",
+                    "locationName": "SECRET_CITY_PARK",
+                    "startLatitude": 31.2304,
+                    "startLongitude": 121.4737,
+                    "endLatitude": 31.2304,
+                    "endLongitude": 121.4737,
+                    "ownerId": "OWNER_ID_424242",
+                    "ownerFullName": "John Doe Secret",
+                    "ownerProfileImageUrlLarge": "https://example.invalid/avatar.jpg",
+                    "startTimeLocal": "2025-07-10 07:30:00",
+                    "startTimeGMT": "2025-07-09 23:30:00",
+                    "beginTimestamp": 1752103800000,
+                    "activityType": {"typeKey": "running"},
+                    "duration": 1800.5,
+                    "movingDuration": 1790.0,
+                    "distance": 5000.0,
+                    "averageSpeed": 2.777,
+                    "maxSpeed": 3.4,
+                    "averageHR": 152.0,
+                    "maxHR": 174.0,
+                    "calories": 380.0,
+                    "averageRunningCadenceInStepsPerMinute": 172.0,
+                    "elevationGain": 25.0,
+                    "elevationLoss": 24.0,
+                    "aerobicTrainingEffect": 3.2,
+                    "anaerobicTrainingEffect": 0.4,
+                    "activityTrainingLoad": 68.5,
+                    "vO2MaxValue": 48.0,
+                    "steps": 5120,
+                    "isManualActivity": False,
+                },
+            ),
+            VaultRecord(
+                endpoint="vo2_max",
+                record_key="2025-07-10",
+                day="2025-07-10",
+                fetched_at="2025-07-10T10:00:00Z",
+                payload={"generic": {"calendarDate": "2025-07-10", "vo2MaxPreciseValue": 48.3}, "cycling": None},
+            ),
+            VaultRecord(
+                endpoint="weight_measurements",
+                record_key="2025-07-10",
+                day="2025-07-10",
+                fetched_at="2025-07-10T10:00:00Z",
+                payload={"summaryDate": "2025-07-10", "latestWeight": {"weight": 71200}},
+            ),
+            VaultRecord(
+                endpoint="hydration",
+                record_key="2025-07-10",
+                day="2025-07-10",
+                fetched_at="2025-07-10T10:00:00Z",
+                payload={"calendarDate": "2025-07-10", "valueInML": 2100.0},
+            ),
+            VaultRecord(
+                endpoint="heart_rate_zones",
+                record_key="2025-07-10:DEFAULT",
+                day="2025-07-10",
+                fetched_at="2025-07-10T10:00:00Z",
+                payload={
+                    "sport": "DEFAULT",
+                    "trainingMethod": "HR_MAX",
+                    "maxHeartRateUsed": 198,
+                    "lactateThresholdHeartRateUsed": 175,
+                    "zone1Floor": 100,
+                    "zone2Floor": 120,
+                    "zone3Floor": 140,
+                    "zone4Floor": 160,
+                    "zone5Floor": 180,
+                },
+            ),
+            VaultRecord(
+                endpoint="fitness_age",
+                record_key="2025-07-10",
+                day="2025-07-10",
+                fetched_at="2025-07-10T10:00:00Z",
+                payload={
+                    "chronologicalAge": 29,
+                    "fitnessAge": 24.5,
+                    "achievableFitnessAge": 22.0,
+                    "previousFitnessAge": 25.0,
+                    "components": {"rhr": {"value": 55}, "bmi": {"value": 22.4}},
+                },
+            ),
+        ]
+    )
+
+    out_dir = tmp_path / "analysis"
+    res = export_analysis(vault, out_dir, reference_today=date(2025, 7, 11))
+    assert res.activity_rows == 1
+
+    with (out_dir / "activities.csv").open("r", encoding="utf-8") as fh:
+        arows = list(csv.DictReader(fh))
+    assert len(arows) == 1
+    assert arows[0]["activity_id"] == "9001"
+    assert arows[0]["activity_type"] == "running"
+    assert arows[0]["start_time_utc"] == "2025-07-09T23:30:00Z"
+    assert arows[0]["distance_m"] == "5000"
+
+    with (out_dir / "daily.csv").open("r", encoding="utf-8") as fh:
+        drows = list(csv.DictReader(fh))
+    assert drows[0]["vo2_max"] == "48.3"
+    assert drows[0]["weight_kg"] == "71.2"
+    assert drows[0]["hydration_ml"] == "2100"
+
+    latest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
+    assert latest["activities_total"] == 1
+    assert latest["heart_rate_zones"]["max_hr"] == 198
+    assert latest["fitness_age"]["fitness_age"] == 24.5
+    assert "chronological_age" not in latest["fitness_age"]
+
+    for exported_file in out_dir.iterdir():
+        text = exported_file.read_text(encoding="utf-8")
+        for sentinel in pii_sentinels:
+            assert sentinel not in text, f"Leaked {sentinel} in {exported_file.name}"

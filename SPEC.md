@@ -16,8 +16,9 @@
 
 ## Data Contract (`analysis/`)
 
-- `README.md`: Auto-generated data dictionary covering units, UTC timestamps, missing-value semantics (blank != 0), and `spo2_hourly_coverage` denominator (`non_null_hours / total_hourly_slots`).
-- `daily.csv`: One row per calendar date, UTF-8, allowlisted summary metrics, blank for missing values, `is_partial` flag.
+- `README.md`: Auto-generated data dictionary covering units, UTC timestamps, missing-value semantics (blank != 0), 120s HR sampling interval, and `spo2_hourly_coverage` denominator (`non_null_hours / total_hourly_slots`).
+- `daily.csv`: One row per calendar date, UTF-8, allowlisted summary metrics (including `vo2_max`, `weight_kg`, `hydration_ml` when present), blank for missing values, `is_partial` flag.
 - `sleep.csv`: One row per sleep session (`session_id` distinguishes primary sleep and naps).
-- `latest.json`: Latest synced date, partial status, and allowlisted recent snapshot.
-- `manifest.json`: Schema version, generation timestamp, endpoint date coverage, row counts, and SHA-256 checksums (written last).
+- `activities.csv`: One row per workout/activity using allowlisted performance metrics only (zero GPS coordinates, location/activity names, or owner identifiers).
+- `latest.json`: Latest synced date, partial status, heart-rate zones, fitness age, and allowlisted recent summary using native JSON types.
+- `manifest.json`: Schema version, generation timestamp, endpoint date coverage, row counts, encrypted vault counts, and SHA-256 checksums (written last).

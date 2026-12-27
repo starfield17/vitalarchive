@@ -15,6 +15,8 @@ class FakeFetcher:
     def __init__(self) -> None:
         self.range_calls: list[tuple[str, date, date]] = []
         self.daily_calls: list[tuple[str, date]] = []
+        self.snapshot_calls: list[tuple[str, date]] = []
+        self.activity_downloads: list[str] = []
 
     def fetch_range(self, endpoint: str, start_date: date, end_date: date) -> Any:
         self.range_calls.append((endpoint, start_date, end_date))
@@ -31,6 +33,35 @@ class FakeFetcher:
                 "heartRateValues": [[1746115200000, 62]],
             }
         return None
+
+    def fetch_snapshot(self, endpoint: str, calendar_date: date) -> Any:
+        self.snapshot_calls.append((endpoint, calendar_date))
+        if endpoint == "fitness_age":
+            return {"fitnessAge": 21.5, "achievableFitnessAge": 19.0}
+        return []
+
+    def fetch_activities(
+        self,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        page_size: int = 50,
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "activityId": 777,
+                "startTimeLocal": "2025-06-04 08:00:00",
+                "startTimeGMT": "2025-06-04 00:00:00",
+                "activityType": {"typeKey": "running"},
+                "duration": 1200.0,
+                "distance": 3000.0,
+                "isManualActivity": False,
+            }
+        ]
+
+    def download_activity_file(self, activity_id: int | str) -> bytes | None:
+        self.activity_downloads.append(str(activity_id))
+        return b"PK\x03\x04fakezippayload"
 
 
 def test_config_xdg_and_env_precedence(tmp_path: Path) -> None:
@@ -108,4 +139,31 @@ def test_detail_days_limits_daily_endpoints_during_backfill(tmp_path: Path) -> N
         date(2025, 6, 5),
     ]
     assert any(ep == "hrv_summaries" and s == date(2025, 1, 1) for ep, s, _ in fetcher.range_calls)
+
+
+def test_activity_binary_download_is_idempotent_and_vault_only(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text(
+        f'[storage]\ndata_dir = "{(tmp_path / "data").as_posix()}"\n'
+        "download_activity_files = true\n"
+        '[sync]\ndefault_lookback_days = 5\n'
+        'endpoints = ["activities", "fitness_age"]\n'
+        "[remote]\nenabled = false\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_file)
+    fetcher = FakeFetcher()
+
+    r1 = run_sync(cfg, fetcher=fetcher, today_override=date(2025, 6, 5))
+    assert r1.downloaded_activity_files == 1
+    saved = cfg.storage.activity_files_dir / "777.zip"
+    assert saved.is_file()
+    # Original binaries must never appear in plaintext analysis directory.
+    assert not any(p.suffix in {".zip", ".fit"} for p in cfg.storage.analysis_dir.rglob("*"))
+
+    # Second run skips already-archived activity binary.
+    fetcher.activity_downloads.clear()
+    r2 = run_sync(cfg, fetcher=fetcher, today_override=date(2025, 6, 5))
+    assert r2.downloaded_activity_files == 0
+    assert fetcher.activity_downloads == []
 

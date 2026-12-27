@@ -24,6 +24,9 @@ data_dir = ""
 # Also rebuild a local SQLite database for ad-hoc queries (never uploaded in plaintext).
 build_local_sqlite = true
 
+# Download original activity FIT/ZIP binaries into the encrypted vault only (never plaintext analysis/).
+download_activity_files = false
+
 [sync]
 # Default rolling lookback window (days) when no explicit --start-date is given.
 default_lookback_days = 7
@@ -35,6 +38,7 @@ refresh_recent_days = 3
 display_timezone = "UTC"
 
 # Endpoints to fetch during sync.
+# Optional extra endpoints also supported: "weight_goals", "food_logs".
 endpoints = [
     "daily_summaries",
     "sleep",
@@ -42,9 +46,16 @@ endpoints = [
     "stress",
     "body_battery",
     "steps",
+    "vo2_max",
+    "wellness_activities",
+    "weight_measurements",
+    "hydration",
+    "activities",
     "heart_rate",
     "hrv",
     "spo2",
+    "fitness_age",
+    "heart_rate_zones",
 ]
 
 [remote]

@@ -4,8 +4,8 @@ Lossless, multi-device personal health archiver built on the official [Garmin Co
 
 ## Design Overview
 
-- **Encrypted Monthly Raw Vault (`vault/YYYY-MM.jsonl.gz`)**: Full raw API responses (including intraday heart rate, overnight HRV readings, and hourly SpO2) are stored per month (~250 KB/month compressed) and synced to an encrypted `rclone crypt` remote. Past months stay immutable; any machine with your Garmin key and `rclone` config can pull, merge, backfill, and rebuild without clobbering history.
-- **Sanitized Plaintext Analysis Export (`analysis/`)**: Rebuilt deterministically offline from the local vault using a strict column allowlist (`daily.csv`, `sleep.csv`, `latest.json`, `manifest.json`, `README.md`). No account/device IDs, GPS tracks, tokens, or raw JSON enter the plaintext export.
+- **Encrypted Monthly Raw Vault (`vault/YYYY-MM.jsonl.gz` + optional `vault/activity_files/`)**: Full raw API responses (including intraday heart rate, overnight HRV readings, hourly SpO2, activities, VO2 Max, weight, hydration, food logs, and optional original FIT/ZIP activity binaries) are stored per month and synced to an encrypted `rclone crypt` remote. Past months stay immutable; any machine with your Garmin key and `rclone` config can pull, merge, backfill, and rebuild without clobbering history.
+- **Sanitized Plaintext Analysis Export (`analysis/`)**: Rebuilt deterministically offline from the local vault using a strict column allowlist (`daily.csv`, `sleep.csv`, `activities.csv`, `latest.json`, `manifest.json`, `README.md`). No account/device IDs, owner names/avatars, GPS tracks, location/activity names, tokens, or raw JSON enter the plaintext export.
 - **Zero Hardcoding**: All paths, remotes, and timezones live in your local user config (`~/.config/vitalarchive/config.toml` on Linux, `~/Library/Application Support/vitalarchive/config.toml` on macOS) or environment variables.
 
 ## Quick Start

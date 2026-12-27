@@ -19,9 +19,16 @@ DEFAULT_ENDPOINTS: tuple[str, ...] = (
     "stress",
     "body_battery",
     "steps",
+    "vo2_max",
+    "wellness_activities",
+    "weight_measurements",
+    "hydration",
+    "activities",
     "heart_rate",
     "hrv",
     "spo2",
+    "fitness_age",
+    "heart_rate_zones",
 )
 
 
@@ -70,10 +77,15 @@ class GarminConfig:
 class StorageConfig:
     data_dir: Path = field(default_factory=default_data_dir)
     build_local_sqlite: bool = True
+    download_activity_files: bool = False
 
     @property
     def vault_dir(self) -> Path:
         return self.data_dir / "vault"
+
+    @property
+    def activity_files_dir(self) -> Path:
+        return self.vault_dir / "activity_files"
 
     @property
     def analysis_dir(self) -> Path:
@@ -155,6 +167,13 @@ def load_config(
     data_dir_override = e.get("VITALARCHIVE_DATA_DIR") or s_raw.get("data_dir")
     data_dir = expand_path(data_dir_override) if data_dir_override else default_data_dir(e)
     build_local_sqlite = bool(s_raw.get("build_local_sqlite", True))
+    download_activity_files = bool(s_raw.get("download_activity_files", False))
+    if "VITALARCHIVE_DOWNLOAD_ACTIVITY_FILES" in e:
+        download_activity_files = e["VITALARCHIVE_DOWNLOAD_ACTIVITY_FILES"].strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
 
     display_tz = str(e.get("VITALARCHIVE_TIMEZONE") or y_raw.get("display_timezone") or "UTC")
     # Validate IANA timezone early.
@@ -182,6 +201,7 @@ def load_config(
         storage=StorageConfig(
             data_dir=data_dir,
             build_local_sqlite=build_local_sqlite,
+            download_activity_files=download_activity_files,
         ),
         sync=SyncConfig(
             default_lookback_days=int(y_raw.get("default_lookback_days", 7)),
@@ -208,7 +228,8 @@ def render_default_config_toml() -> str:
         "timeout_seconds = 30.0\n\n"
         "[storage]\n"
         'data_dir = ""\n'
-        "build_local_sqlite = true\n\n"
+        "build_local_sqlite = true\n"
+        "download_activity_files = false\n\n"
         "[sync]\n"
         "default_lookback_days = 7\n"
         "refresh_recent_days = 3\n"
@@ -220,9 +241,16 @@ def render_default_config_toml() -> str:
         '    "stress",\n'
         '    "body_battery",\n'
         '    "steps",\n'
+        '    "vo2_max",\n'
+        '    "wellness_activities",\n'
+        '    "weight_measurements",\n'
+        '    "hydration",\n'
+        '    "activities",\n'
         '    "heart_rate",\n'
         '    "hrv",\n'
         '    "spo2",\n'
+        '    "fitness_age",\n'
+        '    "heart_rate_zones",\n'
         "]\n\n"
         "[remote]\n"
         "enabled = true\n"

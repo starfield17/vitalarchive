@@ -42,6 +42,9 @@ DAILY_COLUMNS: tuple[str, ...] = (
     "body_battery_drained",
     "steps",
     "active_calories",
+    "vo2_max",
+    "weight_kg",
+    "hydration_ml",
     "hr_intraday_points",
     "hrv_intraday_points",
     "is_partial",
@@ -71,12 +74,37 @@ SLEEP_COLUMNS: tuple[str, ...] = (
     "next_sleep_need_min",
 )
 
+ACTIVITY_COLUMNS: tuple[str, ...] = (
+    "date",
+    "activity_id",
+    "activity_type",
+    "start_time_utc",
+    "duration_s",
+    "moving_duration_s",
+    "distance_m",
+    "avg_speed_mps",
+    "max_speed_mps",
+    "avg_hr",
+    "max_hr",
+    "calories",
+    "avg_cadence_spm",
+    "elevation_gain_m",
+    "elevation_loss_m",
+    "aerobic_te",
+    "anaerobic_te",
+    "training_load",
+    "vo2_max",
+    "steps",
+    "is_manual",
+)
+
 
 @dataclass(frozen=True)
 class ExportResult:
     analysis_dir: Path
     daily_rows: int
     sleep_rows: int
+    activity_rows: int
     date_min: str | None
     date_max: str | None
     manifest_path: Path
@@ -96,6 +124,18 @@ def epoch_ms_to_utc_iso(value: Any) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def gmt_string_to_utc_iso(value: Any) -> str:
+    """Normalize a Garmin GMT timestamp string like '2026-12-03 10:10:17' to ISO-8601 UTC."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    text = value.strip().replace(" ", "T")
+    if text.endswith(".0"):
+        text = text[:-2]
+    if not text.endswith("Z"):
+        text = text + "Z"
+    return text
+
+
 def _fmt(value: Any) -> str:
     if value is None:
         return ""
@@ -106,6 +146,15 @@ def _fmt(value: Any) -> str:
             return str(int(value))
         return f"{value:.4f}".rstrip("0").rstrip(".")
     return str(value)
+
+
+def _round_opt(value: Any, digits: int = 3) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return round(float(value), digits)
+    except (TypeError, ValueError):
+        return None
 
 
 def _get_nested(obj: Any, *keys: str) -> Any:
@@ -133,6 +182,43 @@ def _extract_steps(daily_summary: dict[str, Any] | None, steps_rec: dict[str, An
     return None
 
 
+def _extract_vo2_max(vo2_rec: dict[str, Any] | None) -> float | None:
+    if not isinstance(vo2_rec, dict):
+        return None
+    for branch in ("generic", "cycling"):
+        sub = vo2_rec.get(branch)
+        if isinstance(sub, dict):
+            val = sub.get("vo2MaxPreciseValue")
+            if val is None:
+                val = sub.get("vo2MaxValue")
+            if val is not None:
+                return _round_opt(val, 2)
+    return None
+
+
+def _extract_weight_kg(weight_rec: dict[str, Any] | None) -> float | None:
+    if not isinstance(weight_rec, dict):
+        return None
+    raw_g = _get_nested(weight_rec, "latestWeight", "weight")
+    if raw_g is None:
+        raw_g = weight_rec.get("weight")
+    if raw_g is None:
+        return None
+    try:
+        val = float(raw_g)
+    except (TypeError, ValueError):
+        return None
+    # Garmin weight measurements are returned in grams (e.g. 72500 -> 72.5 kg).
+    return round(val / 1000.0, 2) if val > 500 else round(val, 2)
+
+
+def _extract_hydration_ml(hyd_rec: dict[str, Any] | None) -> float | None:
+    if not isinstance(hyd_rec, dict):
+        return None
+    val = hyd_rec.get("valueInML")
+    return _round_opt(val, 1)
+
+
 def _extract_body_battery_minmax(
     daily_summary: dict[str, Any] | None,
     bb_rec: dict[str, Any] | None,
@@ -149,7 +235,11 @@ def _extract_body_battery_minmax(
             drained = bb_rec.get("drained")
         arr = bb_rec.get("bodyBatteryValuesArray")
         if isinstance(arr, list):
-            vals = [pt[1] for pt in arr if isinstance(pt, list) and len(pt) >= 2 and pt[1] is not None]
+            vals = [
+                pt[1]
+                for pt in arr
+                if isinstance(pt, list) and len(pt) >= 2 and pt[1] is not None
+            ]
             if vals:
                 if bb_max is None:
                     bb_max = max(vals)
@@ -192,7 +282,7 @@ def _count_hrv_points(hrv_rec: dict[str, Any] | None) -> int | None:
 def _select_primary_sleep(sessions: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not sessions:
         return None
-    # Pick the longest non-nap session; fall back to longest overall.
+
     def score(s: dict[str, Any]) -> tuple[int, int]:
         is_nap = bool(s.get("napTimeSeconds")) and not bool(s.get("sleepTimeSeconds"))
         dur = int(s.get("sleepTimeSeconds") or 0)
@@ -230,6 +320,74 @@ def _sleep_row(day: str, payload: dict[str, Any]) -> dict[str, str]:
         "spo2_avg_pct": _fmt(payload.get("averageSpO2Value")),
         "sleep_need_min": _fmt(_get_nested(payload, "sleepNeed", "actual")),
         "next_sleep_need_min": _fmt(_get_nested(payload, "nextSleepNeed", "actual")),
+    }
+
+
+def _activity_row(day: str, payload: dict[str, Any]) -> dict[str, str]:
+    """Allowlisted activity row — strictly strips GPS, location/activity names, and owner PII."""
+    start_utc = epoch_ms_to_utc_iso(payload.get("beginTimestamp"))
+    if not start_utc:
+        start_utc = gmt_string_to_utc_iso(payload.get("startTimeGMT"))
+    return {
+        "date": day,
+        "activity_id": _fmt(payload.get("activityId")),
+        "activity_type": _fmt(_get_nested(payload, "activityType", "typeKey")),
+        "start_time_utc": start_utc,
+        "duration_s": _fmt(_round_opt(payload.get("duration"), 2)),
+        "moving_duration_s": _fmt(_round_opt(payload.get("movingDuration"), 2)),
+        "distance_m": _fmt(_round_opt(payload.get("distance"), 2)),
+        "avg_speed_mps": _fmt(_round_opt(payload.get("averageSpeed"), 4)),
+        "max_speed_mps": _fmt(_round_opt(payload.get("maxSpeed"), 4)),
+        "avg_hr": _fmt(_round_opt(payload.get("averageHR"), 1)),
+        "max_hr": _fmt(_round_opt(payload.get("maxHR"), 1)),
+        "calories": _fmt(_round_opt(payload.get("calories"), 1)),
+        "avg_cadence_spm": _fmt(_round_opt(payload.get("averageRunningCadenceInStepsPerMinute"), 2)),
+        "elevation_gain_m": _fmt(_round_opt(payload.get("elevationGain"), 2)),
+        "elevation_loss_m": _fmt(_round_opt(payload.get("elevationLoss"), 2)),
+        "aerobic_te": _fmt(_round_opt(payload.get("aerobicTrainingEffect"), 2)),
+        "anaerobic_te": _fmt(_round_opt(payload.get("anaerobicTrainingEffect"), 2)),
+        "training_load": _fmt(_round_opt(payload.get("activityTrainingLoad"), 2)),
+        "vo2_max": _fmt(_round_opt(payload.get("vO2MaxValue"), 2)),
+        "steps": _fmt(payload.get("steps")),
+        "is_manual": _fmt(bool(payload.get("isManualActivity", False))),
+    }
+
+
+def _allowlist_hr_zones(rec: VaultRecord | None) -> dict[str, Any] | None:
+    if rec is None:
+        return None
+    p = rec.payload
+    return {
+        "as_of_date": rec.day,
+        "sport": p.get("sport"),
+        "training_method": p.get("trainingMethod"),
+        "max_hr": p.get("maxHeartRateUsed"),
+        "resting_hr": p.get("restingHeartRateUsed"),
+        "lactate_threshold_hr": p.get("lactateThresholdHeartRateUsed"),
+        "zone_floors": [
+            p.get("zone1Floor"),
+            p.get("zone2Floor"),
+            p.get("zone3Floor"),
+            p.get("zone4Floor"),
+            p.get("zone5Floor"),
+        ],
+    }
+
+
+def _allowlist_fitness_age(rec: VaultRecord | None) -> dict[str, Any] | None:
+    if rec is None:
+        return None
+    p = rec.payload
+    comps = p.get("components") if isinstance(p.get("components"), dict) else {}
+    return {
+        "as_of_date": rec.day,
+        "fitness_age": _round_opt(p.get("fitnessAge"), 2),
+        "achievable_fitness_age": _round_opt(p.get("achievableFitnessAge"), 2),
+        "previous_fitness_age": _round_opt(p.get("previousFitnessAge"), 2),
+        "rhr": _get_nested(comps, "rhr", "value"),
+        "bmi": _round_opt(_get_nested(comps, "bmi", "value"), 2),
+        "vigorous_minutes_avg": _round_opt(_get_nested(comps, "vigorousMinutesAvg", "value"), 1),
+        "vigorous_days_avg": _round_opt(_get_nested(comps, "vigorousDaysAvg", "value"), 2),
     }
 
 
@@ -271,22 +429,23 @@ def _render_analysis_readme(display_timezone: str) -> str:
     return (
         "# Garmin Personal Health Analysis Export\n\n"
         "Generated offline by `vitalarchive` from an encrypted raw vault using a strict column allowlist.\n"
-        "Account IDs, device IDs, GPS tracks, credentials, and raw API payloads are excluded.\n\n"
+        "Account IDs, owner names/avatars, device IDs, GPS coordinates, location/activity names, credentials, and raw API payloads are excluded.\n\n"
         "## Files\n\n"
         "- `daily.csv`: One row per calendar day (UTF-8). Blank cells mean missing/unavailable (never filled with `0`).\n"
         "- `sleep.csv`: One row per sleep session (`session_id` separates primary sleep and naps).\n"
-        "- `latest.json`: Latest available date, `is_partial` indicator, and allowlisted recent summary using native JSON types (numbers, booleans, `null`).\n"
+        "- `activities.csv`: One row per workout/activity (allowlisted physiological/performance metrics only; zero GPS or location/activity names).\n"
+        "- `latest.json`: Latest available date, `is_partial` indicator, allowlisted recent summary, heart-rate zones, and fitness age using native JSON types (numbers, booleans, `null`).\n"
         "- `manifest.json`: Schema version, generation timestamp, coverage stats, and SHA-256 checksums.\n\n"
         "## Timezone & Metric Conventions\n\n"
         f"- Calendar day boundaries (`date`) follow Garmin `calendarDate`; `is_partial` is evaluated against `{display_timezone}`.\n"
-        "- All `*_utc` timestamps are converted strictly from Garmin GMT epoch milliseconds (`UTC`, `Z` suffix).\n"
+        "- All `*_utc` timestamps are converted strictly from Garmin GMT timestamps (`UTC`, `Z` suffix).\n"
         "- `resting_hr` is full-day resting heart rate (never substituted with `sleep_avg_hr`).\n"
         "- `hr_intraday_points` counts non-null samples from Garmin Connect Personal API `dailyHeartRate`, whose native sampling step is `120s` (2-minute buckets, ~720 slots per full day; distinct from 15s third-party partner API exports).\n"
         "- `respiration_avg` in `daily.csv` is full-day average respiration in `brpm` from `daily_summaries` only (never mixed with sleep-only respiration, which lives in `sleep.csv`).\n"
         "- `spo2_hourly_coverage` is `non_null_hourly_slots / total_hourly_slots` from `spO2HourlyAverages` (denominator is typically `24` on completed days and elapsed hours on partial days); blank when hourly data is unavailable.\n"
         "- `spo2_sleep_avg_pct` is sleep SpO2 average (`%`), preferring `spo2.avgSleepSpO2` and falling back to `sleep.averageSpO2Value`.\n"
-        "- `sleep_duration_s`, `awake_s`, `deep_sleep_s`, `light_sleep_s`, `rem_sleep_s` are in seconds.\n"
-        "- `hrv_avg_ms` and `hrv_high_5min_ms` are overnight HRV metrics in milliseconds.\n"
+        "- `vo2_max` is Garmin VO2 Max (mL/kg/min); `weight_kg` is body weight in kg; `hydration_ml` is logged intake in mL.\n"
+        "- `sleep_duration_s`, `awake_s`, `deep_sleep_s`, `light_sleep_s`, `rem_sleep_s` are in seconds; `hrv_avg_ms` / `hrv_high_5min_ms` are in milliseconds.\n"
     )
 
 
@@ -297,6 +456,7 @@ def export_analysis(
     display_timezone: str = "UTC",
     reference_today: date | None = None,
     verification_tag: str | None = None,
+    activity_files_dir: Path | None = None,
 ) -> ExportResult:
     """Rebuild all sanitized plaintext analysis files deterministically from the raw vault."""
     records = vault.iter_all_records()
@@ -306,9 +466,20 @@ def export_analysis(
 
     by_day: dict[str, dict[str, list[VaultRecord]]] = {}
     endpoint_days: dict[str, set[str]] = {}
+    activity_records: list[VaultRecord] = []
+    hr_zone_records: list[VaultRecord] = []
+    fitness_age_records: list[VaultRecord] = []
+
     for rec in records:
-        by_day.setdefault(rec.day, {}).setdefault(rec.endpoint, []).append(rec)
         endpoint_days.setdefault(rec.endpoint, set()).add(rec.day)
+        if rec.endpoint == "activities":
+            activity_records.append(rec)
+        elif rec.endpoint == "heart_rate_zones":
+            hr_zone_records.append(rec)
+        elif rec.endpoint == "fitness_age":
+            fitness_age_records.append(rec)
+        else:
+            by_day.setdefault(rec.day, {}).setdefault(rec.endpoint, []).append(rec)
 
     daily_typed_rows: list[dict[str, Any]] = []
     daily_rows: list[dict[str, str]] = []
@@ -326,6 +497,9 @@ def export_analysis(
         stress = ep_map["stress"][-1].payload if "stress" in ep_map else None
         bb = ep_map["body_battery"][-1].payload if "body_battery" in ep_map else None
         steps_rec = ep_map["steps"][-1].payload if "steps" in ep_map else None
+        vo2_rec = ep_map["vo2_max"][-1].payload if "vo2_max" in ep_map else None
+        weight_rec = ep_map["weight_measurements"][-1].payload if "weight_measurements" in ep_map else None
+        hyd_rec = ep_map["hydration"][-1].payload if "hydration" in ep_map else None
 
         for sp in sleep_payloads:
             sleep_rows.append(_sleep_row(day, sp))
@@ -388,6 +562,9 @@ def export_analysis(
             "body_battery_drained": bb_drained,
             "steps": steps_val,
             "active_calories": active_cal,
+            "vo2_max": _extract_vo2_max(vo2_rec),
+            "weight_kg": _extract_weight_kg(weight_rec),
+            "hydration_ml": _extract_hydration_ml(hyd_rec),
             "hr_intraday_points": _count_hr_points(hr),
             "hrv_intraday_points": _count_hrv_points(hrv),
             "is_partial": day >= today_str,
@@ -395,24 +572,45 @@ def export_analysis(
         daily_typed_rows.append(typed_row)
         daily_rows.append({k: _fmt(v) for k, v in typed_row.items()})
 
+    activity_rows = [
+        _activity_row(rec.day, rec.payload)
+        for rec in sorted(
+            activity_records,
+            key=lambda r: (
+                r.day,
+                epoch_ms_to_utc_iso(r.payload.get("beginTimestamp"))
+                or gmt_string_to_utc_iso(r.payload.get("startTimeGMT")),
+                r.record_key,
+            ),
+        )
+    ]
+
     analysis_dir.mkdir(parents=True, exist_ok=True)
     readme_path = analysis_dir / "README.md"
     daily_path = analysis_dir / "daily.csv"
     sleep_path = analysis_dir / "sleep.csv"
+    activities_path = analysis_dir / "activities.csv"
     latest_path = analysis_dir / "latest.json"
     manifest_path = analysis_dir / "manifest.json"
 
     _atomic_write_text(readme_path, _render_analysis_readme(display_timezone))
     _atomic_write_csv(daily_path, DAILY_COLUMNS, daily_rows)
     _atomic_write_csv(sleep_path, SLEEP_COLUMNS, sleep_rows)
+    _atomic_write_csv(activities_path, ACTIVITY_COLUMNS, activity_rows)
 
     latest_typed = daily_typed_rows[-1] if daily_typed_rows else None
+    latest_hr_zone = sorted(hr_zone_records, key=lambda r: (r.day, r.fetched_at))[-1] if hr_zone_records else None
+    latest_fa = sorted(fitness_age_records, key=lambda r: (r.day, r.fetched_at))[-1] if fitness_age_records else None
+
     latest_doc: dict[str, Any] = {
         "schema_version": EXPORT_SCHEMA_VERSION,
         "synced_at_utc": generated_at,
         "display_timezone": display_timezone,
         "latest_date": latest_typed["date"] if latest_typed else None,
         "is_partial": bool(latest_typed["is_partial"]) if latest_typed else None,
+        "activities_total": len(activity_rows),
+        "heart_rate_zones": _allowlist_hr_zones(latest_hr_zone),
+        "fitness_age": _allowlist_fitness_age(latest_fa),
         "summary": latest_typed,
     }
     if verification_tag:
@@ -435,13 +633,27 @@ def export_analysis(
         if days
     }
 
-    data_files = [readme_path, daily_path, sleep_path, latest_path]
+    encrypted_act_files = 0
+    if activity_files_dir and activity_files_dir.is_dir():
+        encrypted_act_files = sum(
+            1 for p in activity_files_dir.iterdir() if p.is_file() and not p.name.startswith(".")
+        )
+
+    data_files = [readme_path, daily_path, sleep_path, activities_path, latest_path]
     manifest_doc: dict[str, Any] = {
         "schema_version": EXPORT_SCHEMA_VERSION,
         "generated_at_utc": generated_at,
         "display_timezone": display_timezone,
         "date_range": {"min": date_min, "max": date_max},
-        "row_counts": {"daily": len(daily_rows), "sleep": len(sleep_rows)},
+        "row_counts": {
+            "daily": len(daily_rows),
+            "sleep": len(sleep_rows),
+            "activities": len(activity_rows),
+        },
+        "encrypted_vault": {
+            "monthly_shards": len(vault.list_months()),
+            "activity_binary_files": encrypted_act_files,
+        },
         "endpoint_coverage": endpoint_coverage,
         "files": {
             p.name: {"bytes": p.stat().st_size, "sha256": _sha256_file(p)}
@@ -459,6 +671,7 @@ def export_analysis(
         analysis_dir=analysis_dir,
         daily_rows=len(daily_rows),
         sleep_rows=len(sleep_rows),
+        activity_rows=len(activity_rows),
         date_min=date_min,
         date_max=date_max,
         manifest_path=manifest_path,

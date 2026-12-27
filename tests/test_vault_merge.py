@@ -69,6 +69,38 @@ def test_hrv_summaries_normalization_and_empty_filter() -> None:
     assert recs[0][2]["lastNightAvg"] == 55
 
 
+def test_optional_wellness_endpoints_empty_guards_and_normalization() -> None:
+    assert normalize_response("weight_measurements", {"dailyWeightSummaries": []}) == []
+    assert normalize_response("weight_goals", {"userGoals": []}) == []
+    assert normalize_response("hydration", []) == []
+    assert (
+        normalize_response(
+            "food_logs",
+            {"mealDate": "2025-07-01", "mealDetails": [], "loggedFoodsWithServingSizes": []},
+            requested_day="2025-07-01",
+        )
+        == []
+    )
+
+    w = normalize_response(
+        "weight_measurements",
+        {"dailyWeightSummaries": [{"summaryDate": "2025-07-01", "latestWeight": {"weight": 70000}}]},
+    )
+    assert len(w) == 1 and w[0][0] == "2025-07-01"
+
+    h = normalize_response(
+        "hydration",
+        [{"calendarDate": "2025-07-01", "valueInML": 1800.0}],
+    )
+    assert len(h) == 1 and h[0][0] == "2025-07-01"
+
+    f = normalize_response(
+        "food_logs",
+        {"mealDate": "2025-07-01", "mealDetails": [{"meal": "lunch"}], "loggedFoodsWithServingSizes": []},
+    )
+    assert len(f) == 1 and f[0][0] == "2025-07-01"
+
+
 def test_multi_device_merge_converges_without_history_loss(tmp_path: Path) -> None:
     device_a = MonthlyVault(tmp_path / "machine_a" / "vault")
     device_b = MonthlyVault(tmp_path / "machine_b" / "vault")

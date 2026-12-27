@@ -46,16 +46,21 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         end_date=_parse_date(args.end_date),
         no_pull=args.no_pull,
         no_push=args.no_push,
+        download_activity_files=True if args.download_activity_files else None,
         verification_tag=args.verification_tag,
     )
     print(f"Range: {report.start_date} .. {report.end_date}")
     print(f"Pulled from remote vault: {report.pulled_records} record(s)")
     print(f"Fetched & merged from Garmin: {report.fetched_records} record(s)")
+    if report.downloaded_activity_files:
+        print(f"Downloaded original activity files (encrypted vault only): {report.downloaded_activity_files}")
     print(f"Updated monthly shards: {sorted(report.dirty_months)}")
     if report.export:
         print(
             f"Exported analysis: {report.export.daily_rows} daily rows, "
-            f"{report.export.sleep_rows} sleep rows ({report.export.date_min} .. {report.export.date_max})"
+            f"{report.export.sleep_rows} sleep rows, "
+            f"{report.export.activity_rows} activity rows "
+            f"({report.export.date_min} .. {report.export.date_max})"
         )
     if cfg.storage.build_local_sqlite:
         print(f"Local SQLite rebuilt: {report.sqlite_records} raw records")
@@ -79,9 +84,10 @@ def _cmd_export(args: argparse.Namespace) -> int:
         cfg.storage.analysis_dir,
         display_timezone=cfg.sync.display_timezone,
         verification_tag=args.verification_tag,
+        activity_files_dir=cfg.storage.activity_files_dir,
     )
     print(
-        f"Exported {res.daily_rows} daily rows and {res.sleep_rows} sleep rows "
+        f"Exported {res.daily_rows} daily rows, {res.sleep_rows} sleep rows, and {res.activity_rows} activity rows "
         f"({res.date_min} .. {res.date_max}) -> {res.analysis_dir}"
     )
     return 0
@@ -167,6 +173,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--end-date", type=str, default=None, help="Inclusive end date YYYY-MM-DD.")
     p_sync.add_argument("--no-pull", action="store_true", help="Skip pulling remote vault shards.")
     p_sync.add_argument("--no-push", action="store_true", help="Skip pushing vault and analysis to remote.")
+    p_sync.add_argument(
+        "--download-activity-files",
+        action="store_true",
+        help="Download original FIT/ZIP activity binaries into the encrypted vault only.",
+    )
     p_sync.add_argument("--verification-tag", type=str, default=None, help="Optional tag in latest.json/manifest.json.")
     p_sync.set_defaults(func=_cmd_sync)
 

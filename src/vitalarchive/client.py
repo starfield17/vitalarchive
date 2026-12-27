@@ -130,6 +130,11 @@ class GarminClient:
             "stress": lambda c: c.get_daily_stress(s, e),
             "body_battery": lambda c: c.get_daily_body_battery(s, e),
             "steps": lambda c: c.get_daily_steps(s, e),
+            "vo2_max": lambda c: c.get_daily_vo2_max(s, e),
+            "wellness_activities": lambda c: c.get_wellness_activity_summaries(s, e),
+            "weight_measurements": lambda c: c.get_weight_measurements(s, e),
+            "weight_goals": lambda c: c.get_effective_weight_goals(s, e),
+            "hydration": lambda c: c.get_daily_hydration(s, e),
         }
         if endpoint not in dispatch:
             raise ValueError(f"Unsupported range endpoint: {endpoint}")
@@ -141,7 +146,51 @@ class GarminClient:
             "heart_rate": lambda c: c.get_daily_heart_rate(d),
             "hrv": lambda c: c.get_daily_hrv(d),
             "spo2": lambda c: c.get_daily_spo2(d),
+            "food_logs": lambda c: c.get_daily_food_logs(d),
         }
         if endpoint not in dispatch:
             raise ValueError(f"Unsupported daily endpoint: {endpoint}")
         return self._call(dispatch[endpoint])
+
+    def fetch_snapshot(self, endpoint: str, calendar_date: date) -> Any:
+        d = calendar_date.isoformat()
+        dispatch: dict[str, Callable[[GarminPersonalApiClient], Any]] = {
+            "fitness_age": lambda c: c.get_fitness_age(d),
+            "heart_rate_zones": lambda c: c.get_heart_rate_zones(),
+        }
+        if endpoint not in dispatch:
+            raise ValueError(f"Unsupported snapshot endpoint: {endpoint}")
+        return self._call(dispatch[endpoint])
+
+    def fetch_activities(
+        self,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        page_size: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Paginate through Garmin activity summaries within [start_date, end_date]."""
+        results: list[dict[str, Any]] = []
+        offset = 0
+        s = start_date.isoformat() if start_date else None
+        e = end_date.isoformat() if end_date else None
+        while True:
+            page = self._call(
+                lambda c, off=offset: c.search_activities(
+                    start=off,
+                    limit=page_size,
+                    start_date=s,
+                    end_date=e,
+                )
+            )
+            if not isinstance(page, list) or not page:
+                break
+            results.extend(item for item in page if isinstance(item, dict))
+            if len(page) < page_size:
+                break
+            offset += len(page)
+        return results
+
+    def download_activity_file(self, activity_id: int | str) -> bytes | None:
+        raw = self._call(lambda c: c.download_activity(activity_id))
+        return raw if isinstance(raw, (bytes, bytearray)) and len(raw) > 0 else None

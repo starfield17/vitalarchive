@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Iterator, Protocol
+from typing import Any, Iterator, Protocol
 
 try:
     import fcntl
@@ -27,8 +28,17 @@ from vitalarchive.vault import MonthlyVault, VaultRecord, utc_now_iso
 
 
 class FetcherProtocol(Protocol):
-    def fetch_range(self, endpoint: str, start_date: date, end_date: date) -> object: ...
-    def fetch_daily(self, endpoint: str, calendar_date: date) -> object: ...
+    def fetch_range(self, endpoint: str, start_date: date, end_date: date) -> Any: ...
+    def fetch_daily(self, endpoint: str, calendar_date: date) -> Any: ...
+    def fetch_snapshot(self, endpoint: str, calendar_date: date) -> Any: ...
+    def fetch_activities(
+        self,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        page_size: int = 50,
+    ) -> list[dict[str, Any]]: ...
+    def download_activity_file(self, activity_id: int | str) -> bytes | None: ...
 
 
 @dataclass
@@ -37,24 +47,13 @@ class SyncReport:
     end_date: date
     pulled_records: int = 0
     fetched_records: int = 0
+    downloaded_activity_files: int = 0
     dirty_months: set[str] = field(default_factory=set)
     sqlite_records: int = 0
     export: ExportResult | None = None
     pushed_vault: bool = False
     pushed_analysis: bool = False
     errors: list[str] = field(default_factory=list)
-
-
-def _select_days_to_fetch(
-    requested_days: list[date],
-    existing_days: set[str],
-    refresh_cutoff: date,
-) -> list[date]:
-    return [
-        d
-        for d in requested_days
-        if d >= refresh_cutoff or d.isoformat() not in existing_days
-    ]
 
 
 class SyncLockError(RuntimeError):
@@ -71,7 +70,9 @@ def _sync_lock(data_dir: Path) -> Iterator[None]:
             try:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise SyncLockError(f"Another vitalarchive sync is already running ({lock_path}).") from exc
+                raise SyncLockError(
+                    f"Another vitalarchive sync is already running ({lock_path})."
+                ) from exc
         yield
     finally:
         if fcntl is not None:
@@ -80,6 +81,44 @@ def _sync_lock(data_dir: Path) -> Iterator[None]:
             except OSError:
                 pass
         fh.close()
+
+
+def _select_days_to_fetch(
+    requested_days: list[date],
+    existing_days: set[str],
+    refresh_cutoff: date,
+) -> list[date]:
+    return [
+        d
+        for d in requested_days
+        if d >= refresh_cutoff or d.isoformat() not in existing_days
+    ]
+
+
+def _detect_activity_ext(blob: bytes) -> str:
+    if blob[:2] == b"PK":
+        return ".zip"
+    if len(blob) >= 12 and blob[8:12] == b".FIT":
+        return ".fit"
+    return ".bin"
+
+
+def _has_activity_file(act_dir: Path, activity_id: str) -> bool:
+    return any((act_dir / f"{activity_id}{ext}").is_file() for ext in (".zip", ".fit", ".bin"))
+
+
+def _save_activity_file_atomic(act_dir: Path, activity_id: str, blob: bytes) -> Path:
+    act_dir.mkdir(parents=True, exist_ok=True)
+    ext = _detect_activity_ext(blob)
+    target = act_dir / f"{activity_id}{ext}"
+    tmp = act_dir / f".{activity_id}{ext}.tmp.{os.getpid()}"
+    try:
+        tmp.write_bytes(blob)
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+    return target
 
 
 def run_sync(
@@ -91,6 +130,7 @@ def run_sync(
     end_date: date | None = None,
     no_pull: bool = False,
     no_push: bool = False,
+    download_activity_files: bool | None = None,
     verification_tag: str | None = None,
     fetcher: FetcherProtocol | None = None,
     remote: RcloneRemote | None = None,
@@ -106,6 +146,11 @@ def run_sync(
     report = SyncReport(start_date=resolved_start, end_date=resolved_end)
     vault = MonthlyVault(config.storage.vault_dir)
     remote_client = remote or RcloneRemote(config.remote)
+    want_act_files = (
+        config.storage.download_activity_files
+        if download_activity_files is None
+        else download_activity_files
+    )
 
     with _sync_lock(config.storage.data_dir):
         return _run_sync_locked(
@@ -119,6 +164,7 @@ def run_sync(
             detail_days=detail_days,
             no_pull=no_pull,
             no_push=no_push,
+            want_act_files=want_act_files,
             verification_tag=verification_tag,
             fetcher=fetcher,
         )
@@ -136,10 +182,10 @@ def _run_sync_locked(
     detail_days: int | None,
     no_pull: bool,
     no_push: bool,
+    want_act_files: bool,
     verification_tag: str | None,
     fetcher: FetcherProtocol | None,
 ) -> SyncReport:
-
     # 1. Pull & deterministic merge from encrypted remote vault (F3).
     if config.remote.enabled and not no_pull and config.remote.vault_remote:
         staging = config.storage.staging_pull_dir
@@ -147,6 +193,8 @@ def _run_sync_locked(
             pulled, pulled_months = vault.merge_from_dir(staging)
             report.pulled_records = pulled
             report.dirty_months.update(pulled_months)
+        if want_act_files:
+            remote_client.pull_activity_files(config.storage.activity_files_dir)
 
     # 2. Fetch missing dates + recent refresh window from Garmin Personal API.
     existing_by_ep = vault.existing_days_by_endpoint()
@@ -171,14 +219,52 @@ def _run_sync_locked(
             if spec is None:
                 report.errors.append(f"Unknown endpoint in config: {ep_name}")
                 continue
-            existing = existing_by_ep.get(ep_name, set())
-            target_days = all_days if spec.kind == "range" else detail_days_list
-            needed_days = _select_days_to_fetch(target_days, existing, refresh_cutoff)
-            if not needed_days:
-                continue
 
             batch_records: list[VaultRecord] = []
-            if spec.kind == "range":
+
+            if spec.kind == "activities":
+                try:
+                    raw_acts = active_fetcher.fetch_activities(
+                        start_date=resolved_start,
+                        end_date=resolved_end,
+                    )
+                except Exception as exc:
+                    report.errors.append(f"activities [{resolved_start}..{resolved_end}]: {exc}")
+                    continue
+                for day_s, rkey, payload in normalize_response(ep_name, raw_acts):
+                    batch_records.append(
+                        VaultRecord(
+                            endpoint=ep_name,
+                            record_key=rkey,
+                            day=day_s,
+                            fetched_at=fetched_at,
+                            payload=payload,
+                        )
+                    )
+            elif spec.kind == "snapshot":
+                snap_day = resolved_end.isoformat()
+                try:
+                    raw = active_fetcher.fetch_snapshot(ep_name, resolved_end)
+                except Exception as exc:
+                    report.errors.append(f"{ep_name} [{snap_day}]: {exc}")
+                    continue
+                for norm_day, rkey, payload in normalize_response(
+                    ep_name, raw, requested_day=snap_day
+                ):
+                    batch_records.append(
+                        VaultRecord(
+                            endpoint=ep_name,
+                            record_key=rkey,
+                            day=norm_day,
+                            fetched_at=fetched_at,
+                            payload=payload,
+                        )
+                    )
+            elif spec.kind == "range":
+                existing = existing_by_ep.get(ep_name, set())
+                needed_days = _select_days_to_fetch(all_days, existing, refresh_cutoff)
+                if not needed_days:
+                    continue
                 for c_start, c_end in iter_date_chunks(needed_days[0], needed_days[-1], spec.max_days):
                     try:
                         raw = active_fetcher.fetch_range(ep_name, c_start, c_end)
@@ -196,6 +282,10 @@ def _run_sync_locked(
                             )
                         )
             else:
+                existing = existing_by_ep.get(ep_name, set())
+                needed_days = _select_days_to_fetch(detail_days_list, existing, refresh_cutoff)
+                if not needed_days:
+                    continue
                 for day_obj in needed_days:
                     day_s = day_obj.isoformat()
                     try:
@@ -215,7 +305,6 @@ def _run_sync_locked(
                                 payload=payload,
                             )
                         )
-                    # Checkpoint periodically so interrupted long backfills never lose progress.
                     if len(batch_records) >= 14:
                         changed, dirty = vault.upsert_records(batch_records)
                         report.fetched_records += changed
@@ -226,6 +315,28 @@ def _run_sync_locked(
                 changed, dirty = vault.upsert_records(batch_records)
                 report.fetched_records += changed
                 report.dirty_months.update(dirty)
+
+        # 2b. Optionally archive original activity FIT/ZIP binaries strictly inside encrypted vault.
+        if want_act_files:
+            act_dir = config.storage.activity_files_dir
+            all_act_ids = sorted(
+                {
+                    rec.record_key
+                    for rec in vault.iter_all_records()
+                    if rec.endpoint == "activities" and not rec.payload.get("isManualActivity")
+                }
+            )
+            for aid in all_act_ids:
+                if _has_activity_file(act_dir, aid):
+                    continue
+                try:
+                    blob = active_fetcher.download_activity_file(aid)
+                except Exception as exc:
+                    report.errors.append(f"activity_file [{aid}]: {exc}")
+                    continue
+                if blob:
+                    _save_activity_file_atomic(act_dir, aid, blob)
+                    report.downloaded_activity_files += 1
     finally:
         if owns_client and isinstance(active_fetcher, GarminClient):
             active_fetcher.close()
@@ -240,9 +351,10 @@ def _run_sync_locked(
         display_timezone=config.sync.display_timezone,
         reference_today=today,
         verification_tag=verification_tag,
+        activity_files_dir=config.storage.activity_files_dir,
     )
 
-    # 4. Push encrypted vault shards and sanitized analysis exports to Drive.
+    # 4. Push encrypted vault shards (+ encrypted activity files) and sanitized analysis exports.
     if config.remote.enabled and not no_push:
         if config.remote.vault_remote:
             report.pushed_vault = remote_client.push_vault(config.storage.vault_dir)

@@ -64,8 +64,25 @@ class RcloneRemote:
         )
         return proc.returncode == 0
 
+    def pull_activity_files(self, local_activity_files_dir: Path) -> bool:
+        """Pull immutable encrypted original activity files without overwriting local copies."""
+        if not self._config.enabled or not self._config.vault_remote:
+            return False
+        local_activity_files_dir.mkdir(parents=True, exist_ok=True)
+        remote_sub = f"{self._config.vault_remote.rstrip('/')}/activity_files"
+        proc = self._run(
+            [
+                "copy",
+                remote_sub,
+                str(local_activity_files_dir),
+                "--ignore-existing",
+            ],
+            allow_not_found=True,
+        )
+        return proc.returncode == 0
+
     def push_vault(self, local_vault_dir: Path) -> bool:
-        """Push local monthly vault shards to the encrypted remote."""
+        """Push local monthly vault shards and encrypted activity binaries to the encrypted remote."""
         if not self._config.enabled or not self._config.vault_remote:
             return False
         if not local_vault_dir.is_dir():
@@ -77,6 +94,8 @@ class RcloneRemote:
                 self._config.vault_remote,
                 "--include",
                 "*.jsonl.gz",
+                "--include",
+                "activity_files/**",
             ]
         )
         return True
