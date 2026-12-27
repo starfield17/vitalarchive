@@ -62,8 +62,11 @@ endpoints = [
 # Enable rclone pull/push integration.
 enabled = true
 
-# rclone remote for encrypted monthly raw vault shards (e.g., "gdrive-vault:").
-vault_remote = "gdrive-vault:"
+# rclone remote for live encrypted monthly raw vault shards (sibling to vault_backup_remote).
+vault_remote = "gdrive-vault:current"
+
+# Optional non-overlapping remote path for versioned backups of overwritten encrypted shards.
+vault_backup_remote = "gdrive-vault:revisions"
 
 # rclone remote path for sanitized plaintext analysis tables (e.g., "gdrive:Garmin/analysis").
 analysis_remote = "gdrive:Garmin/analysis"

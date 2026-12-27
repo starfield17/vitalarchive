@@ -75,6 +75,10 @@ def _merge_record(existing: VaultRecord | None, incoming: VaultRecord) -> VaultR
     return incoming if inc_s >= ext_s else existing
 
 
+class VaultIntegrityError(RuntimeError):
+    """Raised when a write would silently drop existing archived records."""
+
+
 class MonthlyVault:
     """Stores complete raw API responses in deterministic monthly YYYY-MM.jsonl.gz shards."""
 
@@ -97,9 +101,24 @@ class MonthlyVault:
     def load_month(self, month: str) -> dict[tuple[str, str], VaultRecord]:
         return load_shard_file(self.shard_path(month))
 
-    def save_month(self, month: str, records: dict[tuple[str, str], VaultRecord]) -> Path:
+    def save_month(
+        self,
+        month: str,
+        records: dict[tuple[str, str], VaultRecord],
+        *,
+        allow_shrink: bool = False,
+    ) -> Path:
         self.vault_dir.mkdir(parents=True, exist_ok=True)
         target = self.shard_path(month)
+        if target.is_file() and not allow_shrink:
+            existing = load_shard_file(target)
+            missing = set(existing.keys()) - set(records.keys())
+            if missing:
+                sample = sorted(missing)[:3]
+                raise VaultIntegrityError(
+                    f"Refusing to shrink shard {month}: {len(missing)} existing record(s) "
+                    f"would be dropped (sample: {sample})"
+                )
         tmp = self.vault_dir / f".{month}.jsonl.gz.tmp.{os.getpid()}"
         ordered = sorted(
             records.values(),

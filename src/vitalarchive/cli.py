@@ -137,6 +137,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             print(f"rclone remotes: {remotes}")
             for label, target in (
                 ("vault_remote", cfg.remote.vault_remote),
+                ("vault_backup_remote", cfg.remote.vault_backup_remote),
                 ("analysis_remote", cfg.remote.analysis_remote),
             ):
                 if target:

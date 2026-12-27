@@ -119,6 +119,7 @@ class SyncConfig:
 class RemoteConfig:
     enabled: bool = True
     vault_remote: str = ""
+    vault_backup_remote: str = ""
     analysis_remote: str = ""
     rclone_bin: str = "rclone"
 
@@ -183,6 +184,9 @@ def load_config(
     endpoints = tuple(str(ep) for ep in endpoints_raw)
 
     vault_remote = str(e.get("VITALARCHIVE_VAULT_REMOTE") or r_raw.get("vault_remote") or "").strip()
+    vault_backup_remote = str(
+        e.get("VITALARCHIVE_VAULT_BACKUP_REMOTE") or r_raw.get("vault_backup_remote") or ""
+    ).strip()
     analysis_remote = str(
         e.get("VITALARCHIVE_ANALYSIS_REMOTE") or r_raw.get("analysis_remote") or ""
     ).strip()
@@ -212,6 +216,7 @@ def load_config(
         remote=RemoteConfig(
             enabled=remote_enabled,
             vault_remote=vault_remote,
+            vault_backup_remote=vault_backup_remote,
             analysis_remote=analysis_remote,
             rclone_bin=rclone_bin,
         ),
@@ -254,7 +259,8 @@ def render_default_config_toml() -> str:
         "]\n\n"
         "[remote]\n"
         "enabled = true\n"
-        'vault_remote = "gdrive-vault:"\n'
+        'vault_remote = "gdrive-vault:current"\n'
+        'vault_backup_remote = "gdrive-vault:revisions"\n'
         'analysis_remote = "gdrive:Garmin/analysis"\n'
         'rclone_bin = "rclone"\n'
     )

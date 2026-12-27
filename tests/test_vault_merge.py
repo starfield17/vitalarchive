@@ -5,8 +5,10 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from vitalarchive.endpoints import is_empty_payload, normalize_response
-from vitalarchive.vault import MonthlyVault, VaultRecord
+from vitalarchive.vault import MonthlyVault, VaultIntegrityError, VaultRecord
 
 
 def test_empty_skeleton_rejected_and_never_overwrites(tmp_path: Path) -> None:
@@ -99,6 +101,32 @@ def test_optional_wellness_endpoints_empty_guards_and_normalization() -> None:
         {"mealDate": "2025-07-01", "mealDetails": [{"meal": "lunch"}], "loggedFoodsWithServingSizes": []},
     )
     assert len(f) == 1 and f[0][0] == "2025-07-01"
+
+
+def test_vault_monotonicity_guard_refuses_dropping_records(tmp_path: Path) -> None:
+    vault = MonthlyVault(tmp_path / "vault")
+    rec_a = VaultRecord(
+        endpoint="steps",
+        record_key="2025-08-01",
+        day="2025-08-01",
+        fetched_at="2025-08-02T00:00:00Z",
+        payload={"calendarDate": "2025-08-01", "totalSteps": 5000},
+    )
+    rec_b = VaultRecord(
+        endpoint="steps",
+        record_key="2025-08-02",
+        day="2025-08-02",
+        fetched_at="2025-08-03T00:00:00Z",
+        payload={"calendarDate": "2025-08-02", "totalSteps": 6000},
+    )
+    vault.upsert_records([rec_a, rec_b])
+
+    # Attempting to overwrite the month shard with rec_b missing must fail loudly.
+    with pytest.raises(VaultIntegrityError):
+        vault.save_month("2025-08", {rec_a.identity: rec_a})
+
+    # Original shard on disk must remain completely intact.
+    assert len(vault.load_month("2025-08")) == 2
 
 
 def test_multi_device_merge_converges_without_history_loss(tmp_path: Path) -> None:

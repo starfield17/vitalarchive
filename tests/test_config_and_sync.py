@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import shutil
 from datetime import date
 from pathlib import Path
 from typing import Any
 
-from vitalarchive.config import load_config
+import pytest
+
+from vitalarchive.config import RemoteConfig, load_config
+from vitalarchive.remote import RcloneRemote
 from vitalarchive.sync import run_sync
 from vitalarchive.vault import MonthlyVault
 
@@ -166,4 +170,37 @@ def test_activity_binary_download_is_idempotent_and_vault_only(tmp_path: Path) -
     r2 = run_sync(cfg, fetcher=fetcher, today_override=date(2025, 6, 5))
     assert r2.downloaded_activity_files == 0
     assert fetcher.activity_downloads == []
+
+
+def test_rclone_push_vault_archives_overwritten_shard_to_backup_dir(tmp_path: Path) -> None:
+    if not shutil.which("rclone"):
+        pytest.skip("rclone not installed")
+
+    local_vault = tmp_path / "local_vault"
+    remote_current = tmp_path / "remote" / "current"
+    remote_revisions = tmp_path / "remote" / "revisions"
+    local_vault.mkdir()
+    remote_current.mkdir(parents=True)
+
+    shard = local_vault / "2025-09.jsonl.gz"
+    shard.write_bytes(b"version-1-bytes")
+
+    rc = RcloneRemote(
+        RemoteConfig(
+            enabled=True,
+            vault_remote=str(remote_current),
+            vault_backup_remote=str(remote_revisions),
+        )
+    )
+    assert rc.push_vault(local_vault) is True
+    assert (remote_current / "2025-09.jsonl.gz").read_bytes() == b"version-1-bytes"
+    assert not remote_revisions.exists()
+
+    # Updating the shard moves the previous version into a UTC-timestamped revision folder.
+    shard.write_bytes(b"version-2-updated-bytes")
+    assert rc.push_vault(local_vault) is True
+    assert (remote_current / "2025-09.jsonl.gz").read_bytes() == b"version-2-updated-bytes"
+    archived = list(remote_revisions.rglob("2025-09.jsonl.gz"))
+    assert len(archived) == 1
+    assert archived[0].read_bytes() == b"version-1-bytes"
 

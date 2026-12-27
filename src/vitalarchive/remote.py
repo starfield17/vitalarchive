@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 from vitalarchive.config import RemoteConfig
@@ -82,22 +83,29 @@ class RcloneRemote:
         return proc.returncode == 0
 
     def push_vault(self, local_vault_dir: Path) -> bool:
-        """Push local monthly vault shards and encrypted activity binaries to the encrypted remote."""
+        """Push local monthly vault shards and encrypted activity binaries to the encrypted remote.
+
+        When ``vault_backup_remote`` is configured (must not overlap ``vault_remote``),
+        overwritten shards are moved into a UTC-timestamped revision subfolder before replacement.
+        """
         if not self._config.enabled or not self._config.vault_remote:
             return False
         if not local_vault_dir.is_dir():
             return False
-        self._run(
-            [
-                "copy",
-                str(local_vault_dir),
-                self._config.vault_remote,
-                "--include",
-                "*.jsonl.gz",
-                "--include",
-                "activity_files/**",
-            ]
-        )
+        args = [
+            "copy",
+            str(local_vault_dir),
+            self._config.vault_remote,
+            "--include",
+            "*.jsonl.gz",
+            "--include",
+            "activity_files/**",
+        ]
+        if self._config.vault_backup_remote:
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
+            backup_target = f"{self._config.vault_backup_remote.rstrip('/')}/{stamp}"
+            args.extend(["--backup-dir", backup_target])
+        self._run(args)
         return True
 
     def push_analysis(self, local_analysis_dir: Path) -> bool:
