@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "vitalarchive"
+version = "0.1.0"
+description = "Lossless, multi-device Garmin Connect Personal API archiver with encrypted monthly vault and sanitized analysis exports."
+readme = "README.md"
+license = { text = "BSD-3-Clause" }
+requires-python = ">=3.12"
+dependencies = [
+    "garmin-connect-personal-api-python>=1.1.0",
+    "requests>=2.31.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+vitalarchive = "vitalarchive.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vitalarchive"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

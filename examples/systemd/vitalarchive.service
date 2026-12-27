@@ -1,0 +1,11 @@
+[Unit]
+Description=vitalarchive Garmin Personal API sync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Replace with the path to your installed vitalarchive binary (e.g. %h/.local/bin/vitalarchive).
+ExecStart=/usr/bin/env vitalarchive sync
+Nice=10
+IOSchedulingClass=idle

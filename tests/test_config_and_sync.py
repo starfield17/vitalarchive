@@ -1,0 +1,111 @@
+"""Tests for configuration precedence and end-to-end sync orchestration."""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from vitalarchive.config import load_config
+from vitalarchive.sync import run_sync
+from vitalarchive.vault import MonthlyVault
+
+
+class FakeFetcher:
+    def __init__(self) -> None:
+        self.range_calls: list[tuple[str, date, date]] = []
+        self.daily_calls: list[tuple[str, date]] = []
+
+    def fetch_range(self, endpoint: str, start_date: date, end_date: date) -> Any:
+        self.range_calls.append((endpoint, start_date, end_date))
+        if endpoint == "steps":
+            return [{"calendarDate": start_date.isoformat(), "totalSteps": 5100}]
+        return []
+
+    def fetch_daily(self, endpoint: str, calendar_date: date) -> Any:
+        self.daily_calls.append((endpoint, calendar_date))
+        if endpoint == "heart_rate":
+            return {
+                "calendarDate": calendar_date.isoformat(),
+                "restingHeartRate": 57,
+                "heartRateValues": [[1746115200000, 62]],
+            }
+        return None
+
+
+def test_config_xdg_and_env_precedence(tmp_path: Path) -> None:
+    cfg_dir = tmp_path / "xdg_cfg"
+    data_dir = tmp_path / "xdg_data"
+    cfg_file = cfg_dir / "vitalarchive" / "config.toml"
+    cfg_file.parent.mkdir(parents=True)
+    cfg_file.write_text(
+        '[sync]\ndisplay_timezone = "America/New_York"\n[remote]\nvault_remote = "r1:"\n',
+        encoding="utf-8",
+    )
+
+    env = {
+        "XDG_CONFIG_HOME": str(cfg_dir),
+        "XDG_DATA_HOME": str(data_dir),
+        "VITALARCHIVE_TIMEZONE": "UTC",
+    }
+    cfg = load_config(env=env)
+    assert cfg.config_path == cfg_file
+    assert cfg.storage.data_dir == data_dir / "vitalarchive"
+    assert cfg.sync.display_timezone == "UTC"
+    assert cfg.remote.vault_remote == "r1:"
+
+
+def test_run_sync_skips_cached_old_days_and_refreshes_recent(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text(
+        f'[storage]\ndata_dir = "{(tmp_path / "data").as_posix()}"\n'
+        '[sync]\ndefault_lookback_days = 5\nrefresh_recent_days = 2\n'
+        'endpoints = ["steps", "heart_rate"]\n'
+        '[remote]\nenabled = false\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_file)
+    fetcher = FakeFetcher()
+
+    # First run fetches all 5 days (2025-06-01 .. 2025-06-05).
+    r1 = run_sync(cfg, fetcher=fetcher, today_override=date(2025, 6, 5))
+    assert len(fetcher.daily_calls) == 5
+    assert r1.export is not None
+    assert r1.export.daily_rows == 5
+
+    # Second run only re-fetches recent 2 days (2025-06-04, 2025-06-05) for heart_rate.
+    fetcher.daily_calls.clear()
+    run_sync(cfg, fetcher=fetcher, today_override=date(2025, 6, 5))
+    assert [d for _, d in fetcher.daily_calls] == [date(2025, 6, 4), date(2025, 6, 5)]
+
+    vault = MonthlyVault(cfg.storage.vault_dir)
+    assert len(vault.existing_days_by_endpoint()["heart_rate"]) == 5
+
+
+def test_detail_days_limits_daily_endpoints_during_backfill(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text(
+        f'[storage]\ndata_dir = "{(tmp_path / "data").as_posix()}"\n'
+        '[sync]\nrefresh_recent_days = 1\n'
+        'endpoints = ["steps", "hrv_summaries", "heart_rate"]\n'
+        '[remote]\nenabled = false\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_file)
+    fetcher = FakeFetcher()
+    run_sync(
+        cfg,
+        start_date=date(2025, 1, 1),
+        end_date=date(2025, 6, 5),
+        detail_days=3,
+        fetcher=fetcher,
+        today_override=date(2025, 6, 5),
+    )
+    # Daily intraday endpoint only fetches the last 3 days, while range endpoints span full history.
+    assert [d for _, d in fetcher.daily_calls] == [
+        date(2025, 6, 3),
+        date(2025, 6, 4),
+        date(2025, 6, 5),
+    ]
+    assert any(ep == "hrv_summaries" and s == date(2025, 1, 1) for ep, s, _ in fetcher.range_calls)
+

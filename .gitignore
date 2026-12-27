@@ -1,0 +1,30 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# Local secrets, configs, and health data (never commit)
+.env
+.env.*
+config.toml
+*.key
+*.pem
+*token*.json
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.jsonl
+*.jsonl.gz
+*.csv
+*.parquet
+vault/
+analysis/
+remote_pull/
+fixtures/real*

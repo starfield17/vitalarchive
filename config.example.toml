@@ -1,0 +1,61 @@
+# Copy this file to your local config path:
+#   Linux: ~/.config/vitalarchive/config.toml
+#   macOS: ~/Library/Application Support/vitalarchive/config.toml
+# Never commit your local config.toml to git.
+
+[garmin]
+# Optional path to your Garmin Personal API key file.
+# If omitted, falls back to GARMIN_PERSONAL_API_KEY env var or
+# ~/.config/garmin/connect-personal-api-key
+api_key_file = ""
+
+# Optional bearer token cache file. Leave empty to use official SDK default.
+bearer_token_cache_file = ""
+
+# HTTP request timeout in seconds.
+timeout_seconds = 30.0
+
+[storage]
+# Optional local data directory. Leave empty to use the OS user data directory:
+#   Linux: ~/.local/share/vitalarchive
+#   macOS: ~/Library/Application Support/vitalarchive
+data_dir = ""
+
+# Also rebuild a local SQLite database for ad-hoc queries (never uploaded in plaintext).
+build_local_sqlite = true
+
+[sync]
+# Default rolling lookback window (days) when no explicit --start-date is given.
+default_lookback_days = 7
+
+# Always re-fetch the most recent N days to capture delayed watch syncs.
+refresh_recent_days = 3
+
+# Living timezone used for calendar day boundaries and is_partial detection (IANA name).
+display_timezone = "UTC"
+
+# Endpoints to fetch during sync.
+endpoints = [
+    "daily_summaries",
+    "sleep",
+    "hrv_summaries",
+    "stress",
+    "body_battery",
+    "steps",
+    "heart_rate",
+    "hrv",
+    "spo2",
+]
+
+[remote]
+# Enable rclone pull/push integration.
+enabled = true
+
+# rclone remote for encrypted monthly raw vault shards (e.g., "gdrive-vault:").
+vault_remote = "gdrive-vault:"
+
+# rclone remote path for sanitized plaintext analysis tables (e.g., "gdrive:Garmin/analysis").
+analysis_remote = "gdrive:Garmin/analysis"
+
+# Path to rclone executable (resolved via PATH if empty).
+rclone_bin = "rclone"
